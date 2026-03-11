@@ -58,9 +58,20 @@ class BlockManager:
         return self.blocks[block_id]
 
     def _deallocate_block(self, block_id: int) -> Block:
-        assert self.blocks[block_id].ref_count == 0
+        block = self.blocks[block_id]
+        assert block.ref_count == 0
+
+        # Clean up hash_to_block_id mapping to prevent stale references
+        # This prevents CUDA illegal memory access when prefix cache tries to
+        # reuse a block_id that has already been freed
+        if block.hash != -1:
+            cached_id = self.hash_to_block_id.get(block.hash)
+            if cached_id == block_id:
+                del self.hash_to_block_id[block.hash]
+
         self.used_block_ids.remove(block_id)
         self.free_block_ids.append(block_id)
+        return block
 
     def can_allocate(self, seq: Sequence) -> bool:
         return len(self.free_block_ids) >= seq.num_blocks
@@ -102,13 +113,6 @@ class BlockManager:
             block.ref_count -= 1
             _debug_log(f"  block_id={block_id}, ref_count after decrement={block.ref_count}")
             if block.ref_count == 0:
-                # Fix: Clean up hash_to_block_id mapping to prevent stale references
-                # This prevents CUDA illegal memory access when prefix cache tries to
-                # reuse a block_id that has already been freed
-                if block.hash != -1:
-                    cached_id = self.hash_to_block_id.get(block.hash)
-                    if cached_id == block_id:
-                        del self.hash_to_block_id[block.hash]
                 self._deallocate_block(block_id)
         seq.num_cached_tokens = 0
         seq.block_table.clear()
